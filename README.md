@@ -17,6 +17,11 @@ Python 3.11 or newer. A Python package: run it from a source checkout with
 - **bincopy** (required) parses firmware images.
 - **ftdi1**, the libftdi1 Python binding, is needed for the DAP transport. It is
   not on PyPI; install your distribution's libftdi1 Python bindings.
+  On macOS there is no package of the binding: `contrib/macos/ftdi1.py` is a small
+  ctypes stand-in over Homebrew's `libftdi` (`brew install libftdi`) with just
+  what the DAP transport uses; put its directory on `PYTHONPATH`
+  (`PYTHONPATH=contrib/macos python -m tcprog ...`, library path from `LIBFTDI1`
+  if it is not found). `list probes` is not available there: pass `-p`.
   `list` and `--dry-run` work without it.
 - The user needs access to the probe's USB device (`058b:0043` for Infineon DAS
   probes). `udev/60-tcprog.rules` grants it to the logged-in user and the `plugdev`
@@ -90,6 +95,12 @@ PFLASH about 4 s. Blank DFLASH reads as
 0x00, so this is also what tells blank DFLASH from programmed zeros. Elsewhere
 (TC2xx, RAM) it keeps the blocks that answer.
 
+The blank-check runs on the flash controller. On a device whose application
+executes from the PFLASH that is checked, this crashes the application (seen on
+a TC39x). `--halt` halts CPU0 at reset before the read and resets the target
+afterwards, also when the read fails; the same reset is a simple way to restart
+a target (`read --halt --addr ... --length 16`).
+
 | Option | Meaning |
 |---|---|
 | `--addr`, `--length` | range to read |
@@ -97,6 +108,7 @@ PFLASH about 4 s. Blank DFLASH reads as
 | `-o`, `--output FILE` | output file (bin/srec/hex by extension); omit to hexdump |
 | `--format FMT` | override the output format |
 | `--skip-blank`, `--sparse` | read only the programmed data, skipping blank flash |
+| `--halt` | halt CPU0 at reset for the read and reset afterwards (needs `-c`); also set by the environment variable `TCPROG_READ_HALT=1` |
 | `--json` | result summary as JSON on stdout |
 | `--progress` | show a progress line |
 | `--progress-interval SECS` | off a terminal, also print the current state when a step takes longer than SECS (default 30); turns on `--progress` |

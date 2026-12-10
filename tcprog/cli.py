@@ -325,6 +325,10 @@ def _build_parser():
                    help="read only the programmed data, skipping blank flash")
     g.add_argument("--skip-erased", dest="skip_blank", action="store_true",
                    help=argparse.SUPPRESS)       # the earlier name
+    g.add_argument("--halt", action="store_true",
+                   default=os.environ.get("TCPROG_READ_HALT") == "1",
+                   help="halt CPU0 at reset for the read and reset afterwards (needs "
+                        "-c/--chip); also set by TCPROG_READ_HALT=1")
     g.add_argument("--json", action="store_true", help="result summary as JSON on stdout")
     g.add_argument("--progress", action="store_true", help="show a progress line")
     g.add_argument("--progress-interval", type=_seconds, metavar="SECS",
@@ -695,6 +699,17 @@ def _read_failed(chip, addr):
     return "read failed at 0x%08X: %s" % (addr, why)
 
 
+def _restart_after_read(dap):
+    """read --halt: restart the application, also after a failed read."""
+    try:
+        dap.pulse_reset()
+    except DapError as error:
+        warn("could not reset the target afterwards (%s); CPU0 may still be halted, reset "
+             "or power-cycle it" % error)
+        return
+    log("tcprog: reset, application restarted", verbose=True)
+
+
 def _cmd_read(args):
 
     chip = target.resolve_chip(args)
@@ -707,11 +722,15 @@ def _cmd_read(args):
     if length is not None and length <= 0:
         return _error("--length must be positive", os.EX_USAGE)
     fmt = args.format or _out_format(args.output)
+    if args.halt and chip is None:
+        return _error("--halt needs -c/--chip", os.EX_USAGE)
 
     dap = target.open_link(args)
 
     with dap:
-        id_addr, chipid = target.unlock_if_locked(dap, args, chip)
+        # --halt: the blank-check of --skip-blank on PFLASH crashes an application
+        # that runs from it, so CPU0 is halted at reset first.
+        id_addr, chipid = target.unlock_if_locked(dap, args, chip, halt=args.halt)
         if chip is None:
             chip = target.detected(id_addr, chipid)
         else:
@@ -741,13 +760,17 @@ def _cmd_read(args):
 
         results = []
         started = time.time()
-        for base, size in ranges:
-            try:
-                results.append(_read_range(dap, args, chip, base, size))
-            except ReadFailed as error:
-                return _error(_read_failed(chip, error.addr), os.EX_IOERR)
-            except DapError as error:
-                return _error("read failed: %s" % error, os.EX_IOERR)
+        try:
+            for base, size in ranges:
+                try:
+                    results.append(_read_range(dap, args, chip, base, size))
+                except ReadFailed as error:
+                    return _error(_read_failed(chip, error.addr), os.EX_IOERR)
+                except DapError as error:
+                    return _error("read failed: %s" % error, os.EX_IOERR)
+        finally:
+            if args.halt:
+                _restart_after_read(dap)
         elapsed = time.time() - started
 
     segments = [segment for result in results for segment in result[0]]
